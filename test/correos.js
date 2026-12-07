@@ -262,6 +262,59 @@ check('EFA: "the same we sent you" only if every recipient got the Test email (a
     cfg('efa_cierra')[1] = '31-12-2099'; const t9 = texto();
     return t0.includes('La encuesta cierra hoy y toma unos 20 minutos:') && t1.includes('La encuesta cierra mañana, ' + ctx.fechaLarga_(man) + ', y toma unos 20 minutos:')
       && t9.includes('La encuesta está abierta hasta el jueves 31 de diciembre y toma unos 20 minutos:'); })());
+  // ── Last push through each school's contact (prepararCorreosEncargadosEdi, enviarCorreoPruebaEncargadosEdi, enviarCorreosEncargadosEdi) ─
+  check('encargados: without the «Encargados EDI» tab it stops and says how to create it', (() => { try { ctx.prepararCorreosEncargadosEdi(); return false; } catch (err) { return /Falta la pestaña Encargados EDI: créala con un IMPORTRANGE/.test(err.message); } })());
+  sheets['Encargados EDI'] = [['Año inicio ASE', 'ID RBD', 'Contacto colegio', 'Email contacto'], [2025, 22222, 'MARTA Soto y Luis Paz', 'Marta@ejemplo.invalid; luis@ejemplo.invalid']];
+  sheets['Respuestas EFA'].push(['EFA_EDI', '2026-11-07T10:00:00', 'Dora', 'Villal', 'dora.villal@ejemplo.invalid', FARO, 'Mentor/a', '-']); // leader who teaches 6° A
+  { const t = sheets['Correos Faltan'], h = t[0], r = t.find(x => x[2] === 'Inés Montt'); r[h.indexOf('Enviar')] = false; r[h.indexOf('Enviado')] = ''; r[h.indexOf('Observaciones')] = ''; } // left out by hand (leave)
+  logs.length = 0; enviados = [];
+  const infEnc = ctx.prepararCorreosEncargadosEdi();
+  const tEnc = () => sheets['Correos Encargados EDI'];
+  const enc = n => { const t = tEnc(); const r = t.find(x => x[5] === n); return r && Object.fromEntries(t[0].map((k, i) => [k, r[i]])); };
+  check('encargados: one row per person, two lists apart (pending EDI-grade teachers; leaders who teach and answered only as leaders), contacts from «Encargados EDI»',
+    tEnc()[0].join('|') === 'RBD|Colegio|Para|CC|Nombres|Persona|Lista|Curso|Respondió como|Empezó y no terminó|Incluir|Observaciones|Enviado'
+    && enc('Gloria Tapia').Lista === 'Docente sin responder' && enc('Gloria Tapia').Curso === '5° básico A' && enc('Carla Núñez').Lista === 'Docente sin responder'
+    && enc('Dora Villal').Lista === 'Líder que hace clases' && enc('Dora Villal')['Respondió como'] === 'Mentor/a' && enc('Dora Villal').Curso === '6° básico A'
+    && !enc('Otro Lider') && !enc('Ramón Tapia') && !enc('Tomás Díaz') && !enc('Ana Pérez')
+    && enc('Gloria Tapia').Para === 'marta@ejemplo.invalid, luis@ejemplo.invalid' && enc('Gloria Tapia').CC === 'jdp.x@ejemplo.invalid' && enc('Gloria Tapia').Nombres === 'Marta, Luis' && enc('Gloria Tapia').Incluir === true && enc('Gloria Tapia')['Empezó y no terminó'] === false
+    && /1 colegios por enviar · 2 docentes sin responder · 1 líderes que hacen clases · 1 excluidos/.test(infEnc));
+  check('encargados: someone left out by hand in Correos Faltan comes unticked, with the reason', enc('Inés Montt').Incluir === false && /Excluido a mano en Correos Faltan/.test(enc('Inés Montt').Observaciones));
+  { const t = tEnc(), h = t[0]; t.find(x => x[5] === 'Gloria Tapia')[h.indexOf('Empezó y no terminó')] = true; } // ticked by hand
+  ctx.prepararCorreosEncargadosEdi();
+  check('encargados: a rebuild keeps the ticks', enc('Gloria Tapia')['Empezó y no terminó'] === true && enc('Inés Montt').Incluir === false);
+  ctx.enviarCorreoPruebaEncargadosEdi();
+  check('encargados prueba: only to whoever runs it, as «Mauricio de Trabün», [PRUEBA], says who gets the real one', enviados.length === 1 && enviados[0].to === 'yo@ejemplo.invalid'
+    && enviados[0].name === 'Mauricio de Trabün' && /^\\[PRUEBA\\] Un último empujón con la Encuesta de Fin de Año · Escuela El Faro$/.test(enviados[0].subject)
+    && enviados[0].htmlBody.includes('marta@ejemplo.invalid, luis@ejemplo.invalid · CC: jdp.x@ejemplo.invalid') && !enviados[0].cc && !tEnc().slice(1).some(r => r[12]));
+  enviados = [];
+  const rEnc = ctx.enviarCorreosEncargadosEdi();
+  const me = enviados[0] || {};
+  check('encargados send: one email per school to every contact, JdP and coordinator in CC, ustedes, thanks first, both lists, unfinished marked, leave line, kind ask to leaders, link; left-out person not named', enviados.length === 1
+    && me.to === 'marta@ejemplo.invalid,luis@ejemplo.invalid' && me.cc === 'jdp.x@ejemplo.invalid' && me.name === 'Mauricio de Trabün' && /^Enviados: 1 colegios\\. No quedan pendientes\\.$/.test(rEnc)
+    && me.body.includes('Hola, Marta y Luis:') && me.body.includes('Primero, muchas gracias por todo lo que han hecho para que su equipo responda la Encuesta de Fin de Año.')
+    && me.body.includes('Sabemos que el cierre del año es intenso y que están con mucho trabajo. Aun así, les escribo para pedirles un último empujón: como su colegio') && me.body.includes('• Gloria Tapia · 5° básico A · empezó y no terminó') && me.body.includes('• Carla Núñez · 7° básico B')
+    && me.body.includes('Si alguien de la lista está con licencia médica, no es necesario que responda: solo avísenme y lo saco de la lista. Y si alguien ya la respondió, les pido disculpas: a veces nuestro sistema no logra reconocer una respuesta (por ejemplo, si el nombre o el correo se escribió distinto). Avísenme y lo reviso.')
+    && me.body.includes('(sección «Faltan por responder»).\\n\\n') && !me.body.includes('o no corresponde')
+    && me.body.includes('• Dora Villal · respondió como Mentor/a · hace clases en 6° básico A') && me.body.includes('Solo si tiene disposición, puede responder la encuesta una vez más eligiendo el rol de docente')
+    && !me.body.includes('Inés') && !/\\b(tu|te|ti|has|puedes|avísame)\\b/i.test(me.body)
+    && me.htmlBody.includes('>Empezó y no terminó</span>') && /href="[^"]*\\?rbd=22222[^"]*"[^>]*>Abrir la encuesta/.test(me.htmlBody) && !me.htmlBody.includes('<!--prueba-->'));
+  check('encargados send: Enviado on the school\\'s included rows only; re-run sends nothing; no emails or names in logs', enc('Gloria Tapia').Enviado instanceof Date && enc('Dora Villal').Enviado instanceof Date && !enc('Inés Montt').Enviado
+    && (() => { enviados = []; ctx.enviarCorreosEncargadosEdi(); return enviados.length === 0; })() && !/@ejemplo\\.invalid|Gloria|Dora|Marta/.test(logs.join('\\n')));
+  check('encargados: one contact → usted (singular)', (() => {
+    const p = ctx.personasEncargadosEdi_(ctx.cargarDatos_(), ctx.reloj_()); const x = p[Object.keys(p)[0]];
+    const m = ctx.correoEncargadoEdi_({ res: x.res, pr: x.pr, nombres: ['Marta'], docentes: [{ nombre: 'Carla Núñez', curso: '7° básico B' }], lideres: [] });
+    return m.texto.includes('Hola, Marta:') && m.texto.includes('Aun así, le escribo para pedirle un último empujón: como su colegio') && m.texto.includes('solo avíseme y lo saco') && !m.texto.includes('LÍDERES') && !m.texto.includes('empezó y no terminó')
+      && ctx.correoEncargadoEdi_({ res: x.res, pr: x.pr, nombres: ['Marta'], docentes: [], lideres: [{ nombre: 'Dora Villal', curso: '6° básico A', rol: 'Mentor/a' }] }).texto.includes('Si alguien ya respondió o no corresponde, avíseme y lo reviso: a veces nuestro sistema se equivoca.'); })());
+  check('encargados: a leader who teaches and gets the email is spoken to directly (usted; by name when there are two contacts), not listed', (() => {
+    const p = ctx.personasEncargadosEdi_(ctx.cargarDatos_(), ctx.reloj_()); const x = p[Object.keys(p)[0]];
+    const dora = { nombre: 'Dora Villal', dado: 'Dora', curso: '6° básico A', rol: 'Mentor/a', correos: ['dora@ejemplo.invalid'] };
+    const otra = { nombre: 'Rita Paz', dado: 'Rita', curso: '7° básico A', rol: 'Encargado/a', correos: ['rita@ejemplo.invalid'] };
+    const solo = ctx.correoEncargadoEdi_({ res: x.res, pr: x.pr, nombres: ['Dora'], para: ['dora@ejemplo.invalid'], docentes: [], lideres: [dora] });
+    const dos = ctx.correoEncargadoEdi_({ res: x.res, pr: x.pr, nombres: ['Dora', 'Luis'], para: ['dora@ejemplo.invalid', 'luis@ejemplo.invalid'], docentes: [], lideres: [dora, otra] });
+    return solo.texto.includes('UNA PETICIÓN PARA USTED\\nUsted ya respondió la encuesta como Mentor/a, ¡muchas gracias! Como también hace clases en 6° básico A, nos ayudaría mucho contar además con su mirada como docente. Solo si tiene disposición, puede responderla una vez más')
+      && !solo.texto.includes('• Dora') && !solo.texto.includes('Esta persona') && !solo.html.includes('<b>Dora Villal</b>')
+      && dos.texto.includes('LÍDERES QUE TAMBIÉN HACEN CLASES\\nDora, usted ya respondió la encuesta como Mentor/a') && dos.texto.includes('Esta persona ya respondió') && dos.texto.includes('• Rita Paz · respondió como Encargado/a') && !dos.texto.includes('• Dora'); })());
+  delete sheets['Encargados EDI']; delete sheets['Correos Encargados EDI'];
   sheets['Respuestas EFA'].length = n0; delete sheets['Contactos EFA-EDI']; delete sheets['SDC']; delete sheets['Correos Faltan'];
   cfg('efa_abre')[1] = antes[0]; cfg('efa_cierra')[1] = antes[1];
 }

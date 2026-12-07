@@ -394,6 +394,13 @@ delete cacheStore['intentos_11111_interno'];
     const todos = ctx.pendientesEdi_('22222', { programa: 'ase' }, { contactosEdi: d.contactosEdi.filter(x => x.roles.indexOf('director') >= 0), sdc: [] },
       d.efa.filter(x => x.rbd === '22222'));
     return todos.total === 0 && todos.lideres.length === 0 && todos.docentes.length === 0; })());
+  check('Excluidos EDI: a person listed by name (every word, accents/case ignored) leaves the list; others and other schools stay; one-word rows ignored', (() => {
+    sheets['Excluidos EDI'] = [['RBD', 'Persona', 'Motivo'], ['22222', 'LUIS herrera', 'Licencia médica'], ['22222', 'Carla', 'una palabra: no cuenta'], ['11111', 'Carla Núñez', 'otro colegio']];
+    const dx = ctx.cargarDatos_();
+    delete sheets['Excluidos EDI'];
+    const px = ctx.panel_('22222', dx, reloj).programas[0].efa.pendientes;
+    return px.total === 3 && JSON.stringify(px.docentes) === JSON.stringify([{ nivel: '7° básico', personas: [{ nombre: 'Carla Núñez', letras: ['C'] }] }])
+      && px.lideres.length === 2 && JSON.stringify(ctx.cargarDatos_().excluidosEdi) === '{}'; })());
   check('RUT matching: same, another check digit, one digit changed, more or less; two digits off not', ctx.rutParecido_('123456785', '123456780')
     && ctx.rutParecido_('17445659K', '174456590K') && ctx.rutParecido_('161221244', '1612212444') && ctx.rutParecido_('123456785', '123456795')
     && !ctx.rutParecido_('123456785', '123457795')

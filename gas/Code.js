@@ -17,6 +17,7 @@ const TABS = {
   letras: 'Letras',
   contactosEdi: 'Contactos EFA-EDI', // EDI «Faltan por responder» (Mau 17-11-2026); optional
   sdc: 'SDC',                        // idem: teachers by grade and class from the seguimiento de clases; optional
+  excluidosEdi: 'Excluidos EDI',     // idem: people taken off the list by hand (leave, substitute gone…; Mau 04-12-2026); optional
 };
 
 const TZ = 'America/Santiago';
@@ -131,6 +132,7 @@ function cargarDatos_() {
     letras: intentar_(TABS.letras, leerLetras_, {}),
     contactosEdi: intentar_(TABS.contactosEdi, leerContactosEdi_, null), // null = no «Faltan por responder» block
     sdc: intentar_(TABS.sdc, leerSdc_, null),
+    excluidosEdi: intentar_(TABS.excluidosEdi, leerExcluidosEdi_, {}),
   };
 }
 
@@ -138,6 +140,21 @@ function cargarDatos_() {
 // aren't A, B, C… from SF CxN (e.g. A, D). RBD | Nivel | Letras | ASE | REL: a row applies to the programs ticked;
 // nothing ticked = not used. Missing tab or a row that can't be read = SF letters.
 const LETRAS_ENCABEZADOS = ['RBD', 'Nivel', 'Letras', 'ASE', 'REL'];
+// "Excluidos EDI" tab (manual, optional; Mau 04-12-2026: encargados replied that a teacher is on leave or no longer
+// teaches the class, and the email promised «lo saco de la lista»): RBD | Persona | Motivo. Persona = the name as the
+// list shows it; every word of it must be in the person's name (case, accents ignored). → { rbd: [[words], …] }
+function leerExcluidosEdi_() {
+  const out = {};
+  if (!SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TABS.excluidosEdi)) return out;
+  const t = leerTabla_(TABS.excluidosEdi);
+  const cR = colExacta_(t, 'RBD'), cP = colExacta_(t, 'Persona');
+  t.rows.forEach(r => {
+    const rbd = normRbd_(r[cR]), ps = palabrasNombre_(r[cP]);
+    if (rbd && ps.length >= 2) (out[rbd] = out[rbd] || []).push(ps);
+  });
+  return out;
+}
+
 function leerLetras_() {
   const out = {};
   if (!SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TABS.letras)) return out;
@@ -795,7 +812,7 @@ function faltanEdi_(rbd, p, d, resps) {
   const personas = [];
   const nueva = x => {
     const per = { nombres: x.nombres, apellidos: x.apellidos, dados: palabrasNombre_(x.nombres), apell: palabrasNombre_(x.apellidos),
-      ruts: [], correos: [], vias: [], roles: [], clases: [], respondio: false };
+      ruts: [], correos: [], vias: [], roles: [], clases: [], respondio: false, rs: [] };
     personas.push(per);
     return per;
   };
@@ -837,16 +854,21 @@ function faltanEdi_(rbd, p, d, resps) {
 
   const LIDER = ['director', 'encargado', 'mentor', 'otros'];
   const esLider = per => per.roles.some(r => LIDER.indexOf(r) >= 0);
-  const esperadas = personas.filter(per => esLider(per) || per.clases.length);
+  // Excluidos EDI: off the list (and out of every email built from it), whether or not they answer later
+  const excl = ((d.excluidosEdi || {})[rbd] || []);
+  const excluida = per => { const ps = palabrasNombre_(nombreEdi_(per)); return excl.some(e => e.every(w => ps.indexOf(w) >= 0)); };
+  const esperadas = personas.filter(per => (esLider(per) || per.clases.length) && !excluida(per));
   // A response counts for every record it matches by email or by RUT with a compatible name (one person can be two
   // records when SF and the SdC spell the name differently); by name only when nothing else matched
   resps.forEach(x => {
     const r = { rut: x.run, correo: x.correo, nombres: x.nombres, apellidos: x.apellidos };
     const directas = personas.filter(per => porCorreo(per, r) || porRut(per, r));
-    (directas.length ? directas : [porNombre(personas, r)].filter(Boolean)).forEach(per => { per.respondio = true; });
+    (directas.length ? directas : [porNombre(personas, r)].filter(Boolean)).forEach(per => { per.respondio = true; per.rs.push(x); });
   });
 
-  return { faltan: esperadas.filter(per => !per.respondio), esLider };
+  // esperadas + per.rs (the responses credited to each person): the encargados' email lists leaders who teach an EDI grade
+  // and answered only as leaders (Mau 04-12-2026)
+  return { faltan: esperadas.filter(per => !per.respondio), esLider, esperadas };
 }
 
 const nombreEdi_ = per => limpio_([per.nombres, per.apellidos].join(' '));
@@ -2536,6 +2558,322 @@ function enviarCorreosFaltan() {
     + (pendientes ? ` Quedan ${pendientes}: vuelve a correr enviarCorreosFaltan() (o mañana, si se acabó la cuota diaria).` : ' No quedan pendientes.')
     + (sinCorreo ? ` ${sinCorreo} filas marcadas sin correo o sin link: revisa Observaciones.` : '');
   console.log(texto); // counts only, never emails or names
+  return texto;
+}
+
+// ── EFA-EDI: last push through each school's encargado (Mau 04-12-2026) ─
+// One email per treated ASE EDI school whose EFA is still open, from the account that runs it (Mau's), shown as
+// «Mauricio de Trabün». Two lists, kept apart: (1) teachers of an EDI grade (SdC) who haven't answered, marking anyone
+// who started the survey and didn't finish (ticked by hand: the compiled Sheet only has complete responses); (2) leaders
+// who also teach an EDI grade and answered only as leaders, asked kindly to answer once more as teachers, only if they
+// are willing. Pending leaders who don't teach are left out. Anyone on leave doesn't have to answer (said in the email).
+// Recipients: tab «Encargados EDI» = IMPORTRANGE of the EDI team's contacts Sheet (header row with ID RBD, Contacto
+// colegio, Email contacto; the bound script can't open other Sheets). Three steps like the other emails:
+// prepararCorreosEncargadosEdi() → tab «Correos Encargados EDI», one row per person (Incluir / Empezó y no terminó /
+// Para / CC are kept on re-runs; CC = the school's JdP and coordinator from correos_jdp, Mau 04-12-2026); enviarCorreoPruebaEncargadosEdi() → up to 3 samples to whoever runs it;
+// enviarCorreosEncargadosEdi() → one email per school with its included rows still pending, stamping Enviado.
+const TAB_ENCARGADOS_EDI = 'Encargados EDI';
+const TAB_CORREOS_ENC_EDI = 'Correos Encargados EDI';
+const COLS_CORREOS_ENC_EDI = ['RBD', 'Colegio', 'Para', 'CC', 'Nombres', 'Persona', 'Lista', 'Curso', 'Respondió como', 'Empezó y no terminó',
+  'Incluir', 'Observaciones', 'Enviado'];
+const LISTA_ENC_DOCENTE = 'Docente sin responder', LISTA_ENC_LIDER = 'Líder que hace clases';
+const RE_CORREOS_EN_TEXTO = /[^@\s,;/<>()]+@[^@\s,;/<>()]+\.[^@\s,;/<>()]+/g;
+
+// RBD → { emails, nombres } from «Encargados EDI»; a cell may hold several addresses or names
+function leerEncargadosEdi_() {
+  if (!SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TAB_ENCARGADOS_EDI)) {
+    throw new Error(`Falta la pestaña ${TAB_ENCARGADOS_EDI}: créala con un IMPORTRANGE de la planilla de contactos EDI, desde la fila de encabezados (ID RBD, Contacto colegio, Email contacto).`);
+  }
+  const t = leerTabla_(TAB_ENCARGADOS_EDI);
+  const cR = colExacta_(t, 'ID RBD'), cE = colExacta_(t, 'Email contacto'), cN = t.headers.indexOf('Contacto colegio');
+  const out = {};
+  t.rows.forEach(r => {
+    const rbd = normRbd_(r[cR]);
+    if (!rbd) return;
+    const o = out[rbd] || (out[rbd] = { emails: [], nombres: [] });
+    (String(r[cE] == null ? '' : r[cE]).toLowerCase().match(RE_CORREOS_EN_TEXTO) || []).forEach(m => {
+      if (RE_CORREO.test(m) && o.emails.indexOf(m) < 0) o.emails.push(m);
+    });
+    if (cN >= 0) String(r[cN] == null ? '' : r[cN]).split(/\s*(?:[,;/\n]|\sy\s)\s*/).map(x => x.trim()).filter(Boolean).forEach(n => {
+      const dado = nombrePropio_(n.split(/\s+/)[0]);
+      if (dado && o.nombres.indexOf(dado) < 0) o.nombres.push(dado);
+    });
+  });
+  return out;
+}
+
+// People left out by hand in a «Correos Faltan…» round (Enviar unticked, never sent, not for lack of an address or
+// because they answered): Mau's exclusions after replies (leave, not in the program)
+function excluidosFaltan_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const out = {};
+  if (!ss.getSheets) return out;
+  ss.getSheets().map(sh => sh.getName()).filter(n => n === TAB_CORREOS_FALTAN || n.indexOf(TAB_CORREOS_FALTAN + ' ') === 0).forEach(n => {
+    const t = leerTabla_(n);
+    const i = h => t.headers.indexOf(h);
+    if (i('RBD') < 0 || i('Persona') < 0 || i('Enviar') < 0) return;
+    t.rows.forEach(r => {
+      const obs = String(i('Observaciones') >= 0 ? r[i('Observaciones')] : '');
+      const enviado = i('Enviado') >= 0 && r[i('Enviado')] !== '' && r[i('Enviado')] != null;
+      if (!esVerdadero_(r[i('Enviar')]) && !enviado && !/sin correo|sin link|ya no aparece|respondi/i.test(obs)) out[claveFaltan_(r[i('RBD')], r[i('Persona')])] = true;
+    });
+  });
+  return out;
+}
+
+const cursosEdi_ = per => rolFaltan_({ lider: false, per }).replace(/^Docente · /, '');
+
+// Key → person for both lists, every treated ASE EDI program whose EFA is open (same filter as personasFaltan_)
+function personasEncargadosEdi_(d, reloj) {
+  const out = {};
+  Object.keys(d.sf).forEach(rbd => {
+    const p = d.sf[rbd].programas.ase;
+    if (!p || !p.edi || normTexto_(p.modelo) === 'control') return;
+    const res = panel_(rbd, d, reloj);
+    const pr = res.programas.find(x => x.programa === 'ase');
+    if (!pr || !pr.efa.pendientes) return;
+    const f = faltanEdi_(rbd, p, d, d.efa.filter(x => x.rbd === rbd && x.programa === 'ase'));
+    if (!f) return;
+    const agregar = (per, lista, rol) => { out[claveFaltan_(rbd, nombreEdi_(per))] = { rbd, res, pr, per, lista, rol, curso: cursosEdi_(per) }; };
+    f.faltan.filter(per => !f.esLider(per) && per.clases.length).forEach(per => agregar(per, LISTA_ENC_DOCENTE, ''));
+    // Answered only as a leader: no response as a teacher, and not only no-consent answers (role «-»: we can't tell)
+    f.esperadas.filter(per => f.esLider(per) && per.clases.length && per.respondio
+      && !per.rs.some(x => x.secciones.indexOf('docentes') >= 0) && !per.rs.every(x => x.secciones.indexOf('sinrol') >= 0))
+      .forEach(per => agregar(per, LISTA_ENC_LIDER, Array.from(new Set(per.rs.map(x => x.rolCorto).filter(Boolean))).join(' y ')));
+  });
+  return out;
+}
+
+// usted to one encargado, ustedes to two or more (Mau 04-12-2026). x = { res, pr, nombres, docentes, lideres },
+// each person { nombre, curso, rol, incompleta }
+function correoEncargadoEdi_(x) {
+  const { res, pr } = x;
+  const uno = x.nombres.length <= 1;
+  const tu = (a, b) => (uno ? a : b);
+  const colegio = res.colegio.nombre || `RBD ${res.colegio.rbd}`;
+  const l0 = (pr.efa.links || [])[0] || {};
+  const link = l0.link || '';
+  const corto = link && l0.form ? `${PORTAL_URL}/e/?${res.colegio.rbd}-${encodeURIComponent(String(l0.form).replace(/[_\s]+/g, '-'))}` : link;
+  const total = pr.efa.total || 0;
+  const asunto = `Un último empujón con la Encuesta de Fin de Año · ${colegio}`;
+  const encabezado = `Programa de Aprendizaje Socioemocional Trabün · ${colegio}`;
+  const titulo = '¡Gracias por todo su apoyo!';
+  const saludo = `Hola${x.nombres.length ? ', ' + conY_(x.nombres) : ''}:`;
+  const p1 = `Primero, muchas gracias por todo lo que ${tu('ha', 'han')} hecho para que su equipo responda la Encuesta de Fin de Año.`
+    + (total ? ` Ya ${total === 1 ? 'tenemos 1 respuesta' : `tenemos ${total} respuestas`} de su colegio.` : '');
+  const p2 = 'Sabemos que el cierre del año es intenso y que están con mucho trabajo. ' // Mau 04-12-2026
+    + `Aun así, ${tu('le', 'les')} escribo para pedir${tu('le', 'les')} un último empujón: como su colegio forma parte del Estudio de Impacto del programa, `
+    + 'las respuestas de los docentes de los cursos del estudio son especialmente importantes, y todavía nos faltan algunas.';
+  const hayInc = x.docentes.some(p => p.incompleta);
+  const dTitulo = 'Docentes que aún no responden';
+  const dInc = 'Quienes aparecen con «empezó y no terminó» abrieron la encuesta, pero no llegaron al final: solo tienen que abrirla de nuevo desde el link y completarla hasta que aparezca el mensaje de agradecimiento.';
+  const licencia = `Si alguien de la lista está con licencia médica, no es necesario que responda: solo ${tu('avíseme', 'avísenme')} y lo saco de la lista. `
+    + `Y si alguien ya la respondió, ${tu('le', 'les')} pido disculpas: a veces nuestro sistema no logra reconocer una respuesta (por ejemplo, si el nombre o el correo se escribió distinto). `
+    + `${tu('Avíseme', 'Avísenme')} y lo reviso.`; // humble (Mau 04-12-2026)
+  // A leader who teaches and is also this email's recipient is spoken to directly, not listed (Mau 04-12-2026)
+  const esYo = p => (p.correos || []).some(m => (x.para || []).indexOf(m) >= 0);
+  const propios = x.lideres.filter(esYo), otros = x.lideres.filter(p => !esYo(p));
+  const varios = otros.length > 1;
+  const lTitulo = otros.length ? 'Líderes que también hacen clases' : 'Una petición para usted';
+  const lPropio = p => `${uno ? 'Usted' : `${p.dado || p.nombre}, usted`} ya respondió la encuesta como ${p.rol || 'líder'}, ¡muchas gracias! `
+    + `Como también hace clases en ${p.curso}, nos ayudaría mucho contar además con su mirada como docente. `
+    + 'Solo si tiene disposición, puede responderla una vez más eligiendo el rol de docente; su respuesta como líder queda registrada igual.';
+  const lTexto = `${varios ? 'Estas personas ya respondieron' : 'Esta persona ya respondió'} la encuesta como líder, ¡muchas gracias! `
+    + `Como también ${varios ? 'hacen' : 'hace'} clases en un curso del estudio, nos ayudaría mucho contar además con su mirada como docente. `
+    + `Solo si ${varios ? 'tienen' : 'tiene'} disposición, ${varios ? 'pueden' : 'puede'} responder la encuesta una vez más eligiendo el rol de docente; `
+    + `${varios ? 'sus respuestas como líderes quedan registradas' : 'su respuesta como líder queda registrada'} igual.`;
+  const pLink = `Este es el link de la encuesta, por si ${tu('quiere', 'quieren')} reenviarlo:`;
+  // «ya respondió» goes right under the teachers' list (Mau 04-12-2026); without that list, here
+  const pPortal = `En el portal, en la pestaña EFA, ${tu('puede', 'pueden')} ver esta lista actualizada (sección «Faltan por responder»).`
+    + (x.docentes.length ? '' : ` Si alguien ya respondió o no corresponde, ${tu('avíseme', 'avísenme')} y lo reviso: a veces nuestro sistema se equivoca.`);
+  const gracias = '¡Muchas gracias de nuevo por su ayuda!';
+  const firma = ['Un abrazo,', 'Mauricio', 'Fundación Trabün'];
+  const lineaD = p => `• ${p.nombre} · ${p.curso}${p.incompleta ? ' · empezó y no terminó' : ''}`;
+  const lineaL = p => `• ${p.nombre} · respondió como ${p.rol || 'líder'} · hace clases en ${p.curso}`;
+
+  const texto = [encabezado, saludo, p1, p2]
+    .concat(x.docentes.length ? [dTitulo.toUpperCase() + '\n' + x.docentes.map(lineaD).join('\n') + (hayInc ? '\n\n' + dInc : '') + '\n\n' + licencia] : [])
+    .concat(x.lideres.length ? [lTitulo.toUpperCase() + propios.map(p => '\n' + lPropio(p)).join('') + (otros.length ? '\n' + lTexto + '\n' + otros.map(lineaL).join('\n') : '')] : [])
+    .concat([pLink + '\n' + (corto || link), pPortal, gracias, firma.join('\n')]).join('\n\n');
+
+  const e = escHtml_;
+  const fuente = "font-family:Lato,'Helvetica Neue',Arial,sans-serif";
+  const parrafo = t => `<p style="margin:0 0 16px;font-size:15px;line-height:1.6;color:${COLOR.tinta}">${t}</p>`;
+  const subtitulo = t => `<h2 style="margin:22px 0 10px;font-size:17px;line-height:1.3;font-weight:800;color:${COLOR.tinta}">${e(t)}</h2>`;
+  const etiqueta = t => `<span style="display:inline-block;margin-top:3px;padding:2px 9px;border-radius:999px;background:${COLOR.amarilloClaro};font-size:12px;font-weight:bold;color:${COLOR.tinta}">${e(t)}</span>`;
+  const tabla = (filas, borde) => `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:0 0 14px;background:${COLOR.gris};border-left:5px solid ${borde};border-radius:12px">`
+    + filas.map((f, i) => `<tr><td style="padding:${i ? 8 : 12}px 16px ${i === filas.length - 1 ? 12 : 8}px;${i ? 'border-top:1px solid #e4e6ea;' : ''}font-size:14px;line-height:1.45;color:${COLOR.tinta}">${f}</td></tr>`).join('')
+    + '</table>';
+  const html = `<div style="margin:0;padding:20px 12px;background:${COLOR.gris};${fuente}">
+<!--prueba-->
+<table role="presentation" align="center" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:16px;overflow:hidden;border-collapse:separate">
+<tr><td style="line-height:0;font-size:0"><img src="cid:banner" width="560" alt="Fundación Trabün" style="display:block;width:100%;max-width:560px;height:auto;border:0;outline:none"></td></tr>
+<tr><td style="padding:6px 32px 4px">
+<p style="margin:0 0 8px;font-size:12.5px;line-height:1.4;color:${COLOR.muted}">${e(encabezado)}</p>
+<h1 style="margin:0 0 18px;font-size:23px;line-height:1.25;font-weight:800;color:${COLOR.tinta}">${e(titulo)}</h1>
+${parrafo(e(saludo))}${parrafo(e(p1))}${parrafo(e(p2))}
+${x.docentes.length ? subtitulo(dTitulo) + tabla(x.docentes.map(p => `<b>${e(p.nombre)}</b> · ${e(p.curso)}${p.incompleta ? '<br>' + etiqueta('Empezó y no terminó') : ''}`), COLOR.naranjo)
+    + (hayInc ? parrafo(e(dInc)) : '') + parrafo(e(licencia)) : ''}
+${x.lideres.length ? subtitulo(lTitulo) + propios.map(p => parrafo(e(lPropio(p)))).join('') + (!otros.length ? '' : parrafo(e(lTexto)) + tabla(otros.map(p => `<b>${e(p.nombre)}</b> · hace clases en ${e(p.curso)}<br><span style="color:${COLOR.muted}">Respondió como ${e(p.rol || 'líder')}</span>`), COLOR.celeste)) : ''}
+<div style="height:6px"></div>${parrafo(e(pLink))}
+<table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 10px"><tr><td style="border-radius:999px;background:${COLOR.rojo}"><a href="${e(link)}" style="display:inline-block;padding:14px 30px;font-size:16px;font-weight:bold;color:#ffffff;text-decoration:none;border-radius:999px">Abrir la encuesta</a></td></tr></table>
+<p style="margin:0 0 22px;font-size:14px;line-height:1.5"><a href="${e(corto)}" style="color:${COLOR.tinta};word-break:break-all">${e(String(corto).replace(/^https:\/\//, ''))}</a></p>
+${parrafo(e(pPortal))}${parrafo(e(gracias))}
+<p style="margin:6px 0 22px;font-size:15px;line-height:1.5;color:${COLOR.tinta}">${firma.map((t, i) => (i === 1 ? `<b>${e(t)}</b>` : e(t))).join('<br>')}</p>
+</td></tr>
+<tr><td style="line-height:0;font-size:0"><img src="cid:ola" width="560" alt="" style="display:block;width:100%;max-width:560px;height:auto;border:0"></td></tr>
+<tr><td style="padding:6px 32px 22px;background:${COLOR.tinta}">
+<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="padding-right:12px;vertical-align:middle"><img src="cid:isotipo" width="30" height="30" alt="" style="display:block;border:0"></td>
+<td style="vertical-align:middle;font-size:13px;font-weight:bold;color:#ffffff">Fundación Trabün</td></tr></table>
+</td></tr>
+</table></div>`;
+  return { asunto, texto, html, link };
+}
+
+function prepararCorreosEncargadosEdi() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const enc = leerEncargadosEdi_();
+  const personas = personasEncargadosEdi_(cargarDatos_(), reloj_());
+  const excluidos = excluidosFaltan_();
+  const cJdp = leerCorreosJdp_();
+  let sh = ss.getSheetByName(TAB_CORREOS_ENC_EDI);
+  const previo = {};
+  if (sh && sh.getLastRow() > 1) {
+    const t = leerTabla_(TAB_CORREOS_ENC_EDI);
+    t.rows.forEach(r => { const o = {}; t.headers.forEach((h, j) => { o[h] = r[j]; }); previo[claveFaltan_(o.RBD, o.Persona)] = o; });
+  }
+  const filas = [];
+  Object.keys(personas).forEach(k => {
+    const x = personas[k];
+    const en = enc[x.rbd] || { emails: [], nombres: [] };
+    const antes = previo[k];
+    const obs = [];
+    const cc = copiaEquipo_([x.pr], cJdp, en.emails.map(email => ({ email })));
+    if (!en.emails.length) obs.push(`Sin correo en ${TAB_ENCARGADOS_EDI}`);
+    if (cc.faltan.length) obs.push(`Sin correo en ${TAB_CORREOS_JDP} para: ${cc.faltan.join(', ')}`);
+    if (!(x.pr.efa.links || []).length) obs.push('Sin link EFA');
+    if (x.per.correos.some(c => en.emails.indexOf(c) >= 0)) obs.push('Es el contacto del colegio: el correo le habla directo');
+    if (!antes && excluidos[k]) obs.push('Excluido a mano en Correos Faltan (licencia u otro motivo)');
+    filas.push([x.rbd, x.res.colegio.nombre || '', antes && antes.Para ? antes.Para : en.emails.join(', '), antes && antes.CC ? antes.CC : cc.correos.join(', '), en.nombres.join(', '),
+      nombreEdi_(x.per), x.lista, x.curso, x.rol, antes ? esVerdadero_(antes['Empezó y no terminó']) : false,
+      antes ? esVerdadero_(antes.Incluir) : !excluidos[k], obs.join(' · '), antes ? antes.Enviado || '' : '']);
+    delete previo[k];
+  });
+  // Already in a sent email and no longer in the lists (they answered): kept as a record
+  Object.keys(previo).forEach(k => {
+    const o = previo[k];
+    if (o.Enviado) filas.push(COLS_CORREOS_ENC_EDI.map(h => (h === 'Incluir' || h === 'Empezó y no terminó' ? false : h === 'Observaciones' ? 'Ya no aparece en las listas' : o[h] == null ? '' : o[h])));
+  });
+  const col = h => COLS_CORREOS_ENC_EDI.indexOf(h);
+  const orden = f => normTexto_(f[1]) + '|' + (f[col('Lista')] === LISTA_ENC_DOCENTE ? 0 : 1) + '|' + normTexto_(f[col('Persona')]);
+  filas.sort((a, b) => (orden(a) < orden(b) ? -1 : 1));
+
+  if (!sh) sh = ss.insertSheet(TAB_CORREOS_ENC_EDI, ss.getNumSheets());
+  const viejas = sh.getLastRow();
+  if (viejas > 0) sh.getRange(1, 1, viejas, Math.max(sh.getLastColumn(), COLS_CORREOS_ENC_EDI.length)).clearContent().clearDataValidations();
+  sh.getRange(1, 1, 1, COLS_CORREOS_ENC_EDI.length).setValues([COLS_CORREOS_ENC_EDI]).setFontWeight('bold');
+  const iInc = COLS_CORREOS_ENC_EDI.indexOf('Empezó y no terminó'), iIncl = COLS_CORREOS_ENC_EDI.indexOf('Incluir');
+  const iEnv = COLS_CORREOS_ENC_EDI.indexOf('Enviado'), iLista = COLS_CORREOS_ENC_EDI.indexOf('Lista'), iPara = COLS_CORREOS_ENC_EDI.indexOf('Para');
+  if (filas.length) {
+    sh.getRange(2, iInc + 1, filas.length, 2).insertCheckboxes();
+    sh.getRange(2, 1, filas.length, COLS_CORREOS_ENC_EDI.length).setValues(filas);
+  }
+  const vivas = filas.filter(f => f[iIncl] === true && !f[iEnv]);
+  const colegios = new Set(vivas.map(f => f[0]));
+  const sinCorreo = new Set(vivas.filter(f => !String(f[iPara]).trim()).map(f => f[0]));
+  const texto = `${TAB_CORREOS_ENC_EDI}: ${colegios.size} colegios por enviar · ${vivas.filter(f => f[iLista] === LISTA_ENC_DOCENTE).length} docentes sin responder · `
+    + `${vivas.filter(f => f[iLista] === LISTA_ENC_LIDER).length} líderes que hacen clases · ${filas.filter(f => f[iIncl] === false && !f[iEnv] && f[col('Observaciones')] !== 'Ya no aparece en las listas').length} excluidos`
+    + (sinCorreo.size ? ` · ${sinCorreo.size} colegios sin correo de contacto` : '') + '.';
+  console.log(texto); // counts only
+  return texto;
+}
+
+// School → email data from the tab's rows (Incluir ticked, not sent, still in the lists now)
+function correosEncargadosEdi_() {
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(TAB_CORREOS_ENC_EDI);
+  if (!sh) throw new Error(`Falta la pestaña ${TAB_CORREOS_ENC_EDI}: corre primero prepararCorreosEncargadosEdi().`);
+  const t = leerTabla_(TAB_CORREOS_ENC_EDI);
+  const filas = t.rows.map((r, i) => { const o = { fila: i + 2 }; t.headers.forEach((h, j) => { o[h] = r[j]; }); return o; });
+  const enc = leerEncargadosEdi_();
+  const personas = personasEncargadosEdi_(cargarDatos_(), reloj_());
+  const porRbd = {};
+  let yaNo = 0;
+  filas.forEach(f => {
+    if (!esVerdadero_(f.Incluir) || f.Enviado) return;
+    const x = personas[claveFaltan_(f.RBD, f.Persona)];
+    if (!x || x.lista !== f.Lista) { yaNo++; return; } // answered (or changed list) since the tab was prepared
+    const c = porRbd[x.rbd] || (porRbd[x.rbd] = { res: x.res, pr: x.pr, docentes: [], lideres: [], filas: [], para: [], cc: [],
+      nombres: (enc[x.rbd] || { nombres: [] }).nombres });
+    const p = { nombre: formatoNombre_(nombreEdi_(x.per)), dado: nombrePropio_(String(x.per.nombres || '').split(/\s+/)[0]), curso: x.curso, rol: x.rol,
+      incompleta: esVerdadero_(f['Empezó y no terminó']), correos: x.per.correos };
+    (x.lista === LISTA_ENC_DOCENTE ? c.docentes : c.lideres).push(p);
+    c.filas.push(f);
+    paraFila_(f).forEach(m => { if (c.para.indexOf(m) < 0) c.para.push(m); });
+    paraFila_({ Para: f.CC }).forEach(m => { if (c.cc.indexOf(m) < 0) c.cc.push(m); });
+  });
+  Object.keys(porRbd).forEach(rbd => {
+    const c = porRbd[rbd];
+    const porNombre = (a, b) => (normTexto_(a.nombre) < normTexto_(b.nombre) ? -1 : 1);
+    c.docentes.sort(porNombre); c.lideres.sort(porNombre);
+    c.cc = c.cc.filter(m => c.para.indexOf(m) < 0);
+  });
+  return { sh, t, porRbd, yaNo };
+}
+
+// "PEDRO rojas" → "Pedro Rojas" (word by word, like formatNombre() in the portal; mixed-case words kept)
+function formatoNombre_(s) {
+  const part = ['de', 'del', 'la', 'las', 'los', 'y', 'van', 'von', 'da', 'di'];
+  return limpio_(s).split(' ').map((w, i) => {
+    const lw = w.toLowerCase();
+    if (i > 0 && part.indexOf(lw) >= 0) return lw;
+    if (w === w.toUpperCase() || w === lw) return lw.replace(/(^|[-'])(\S)/g, (m, a, b) => a + b.toUpperCase());
+    return w;
+  }).filter(Boolean).join(' ');
+}
+
+// Up to 3 samples (both lists, someone who didn't finish, two contacts), only to whoever runs it, subject "[PRUEBA] …"
+function enviarCorreoPruebaEncargadosEdi() {
+  const { porRbd } = correosEncargadosEdi_();
+  const yo = Session.getActiveUser().getEmail();
+  if (!yo) throw new Error('No se pudo saber a quién enviar la prueba.');
+  const cs = Object.keys(porRbd).map(r => porRbd[r]).filter(c => c.para.length);
+  const muestras = [cs.find(c => c.docentes.length && c.lideres.length), cs.find(c => c.docentes.some(p => p.incompleta)), cs.find(c => c.nombres.length > 1)]
+    .filter((c, i, a) => c && a.indexOf(c) === i);
+  muestras.forEach(c => {
+    const m = correoEncargadoEdi_(c);
+    const aviso = `<div style="max-width:560px;margin:0 auto 12px;padding:10px 14px;border:1px dashed ${COLOR.muted};border-radius:10px;font-size:12px;background:#ffffff">`
+      + `<b>Correo de prueba.</b> En el envío real va a: ${escHtml_(c.para.join(', '))}${c.cc.length ? ` · CC: ${escHtml_(c.cc.join(', '))}` : ''}</div>`;
+    MailApp.sendEmail({ to: yo, subject: `[PRUEBA] ${m.asunto}`, body: `[Prueba · Para: ${c.para.join(', ')} · CC: ${c.cc.join(', ') || '—'}]\n\n${m.texto}`,
+      htmlBody: m.html.replace('<!--prueba-->', aviso), inlineImages: imagenesFaltan_(), name: REMITENTE_FALTAN });
+  });
+  console.log(`${muestras.length} correos de prueba enviados.`);
+  return `${muestras.length} correos de prueba enviados a ${yo}.`;
+}
+
+// One email per school (rows rebuilt now: whoever answered since preparing is left out); Enviado stamped on the school's
+// rows right after its send, so a re-run never sends twice; stops before the daily quota or ~5 min
+function enviarCorreosEncargadosEdi() {
+  const { sh, t, porRbd, yaNo } = correosEncargadosEdi_();
+  const cEnviado = t.headers.indexOf('Enviado') + 1;
+  const inicio = Date.now();
+  let enviados = 0, pendientes = 0, sinCorreo = 0;
+  Object.keys(porRbd).forEach(rbd => {
+    const c = porRbd[rbd];
+    if (!c.para.length) { sinCorreo++; return; }
+    if (Date.now() - inicio > 5 * 60 * 1000 || MailApp.getRemainingDailyQuota() < c.para.length + c.cc.length) { pendientes++; return; }
+    const m = correoEncargadoEdi_(c);
+    if (!m.link) { sinCorreo++; return; }
+    const correo = { to: c.para.join(','), subject: m.asunto, body: m.texto, htmlBody: m.html.replace('<!--prueba-->', ''), inlineImages: imagenesFaltan_(), name: REMITENTE_FALTAN };
+    if (c.cc.length) correo.cc = c.cc.join(',');
+    MailApp.sendEmail(correo);
+    const ahora = new Date();
+    c.filas.forEach(f => sh.getRange(f.fila, cEnviado).setValue(ahora));
+    enviados++;
+  });
+  const texto = `Enviados: ${enviados} colegios.` + (yaNo ? ` ${yaNo} personas ya respondieron y no se mencionan.` : '')
+    + (pendientes ? ` Quedan ${pendientes}: vuelve a correr enviarCorreosEncargadosEdi() (o mañana, si se acabó la cuota diaria).` : ' No quedan pendientes.')
+    + (sinCorreo ? ` ${sinCorreo} colegios sin correo de contacto o sin link: revisa Para.` : '');
+  console.log(texto); // counts only
   return texto;
 }
 
