@@ -184,15 +184,18 @@ const sec = id => ase.efa.secciones.find(s=>s.id===id);
 const dEfa = ctx.cargarDatos_(), conNombres = (rbd, prog) => ctx.bloqueEfa_(dEfa.sf[rbd].programas[prog], dEfa.efa.filter(x => x.rbd === rbd && x.programa === prog), true);
 const secN = id => conNombres('11111', 'ase').secciones.find(s=>s.id===id);
 check('non-EDI EFA: counts per section and grade, no names anywhere (sinNombres flag)', ase.efa.sinNombres === true && rel.efa.sinNombres === true
-  && ase.efa.secciones.every(s => !('personas' in s)) && sec('docentes').niveles.every(g => !('personas' in g)) && rel.efa.secciones.every(s => !('personas' in s))
+  && ase.efa.secciones.every(s => !('personas' in s) && !('niveles' in s)) && rel.efa.secciones.every(s => !('personas' in s))
   && !JSON.stringify(r).includes('Fuentes') && !JSON.stringify(r).includes('Francisca'));
+check('panel_() itself stays complete for the team trackers (grades kept); only the login reply drops them', (() => {
+  const e = ctx.panel_('11111', ctx.cargarDatos_(), ctx.reloj_()).programas[0].efa;
+  return e.sinNombres === true && e.secciones.find(s => s.id === 'docentes').niveles.length > 0; })());
 check('EFA dedup: director newest wins', sec('direccion').r === 1 && secN('direccion').personas[0].nombre === 'María José Fuentes Soto');
 check('EFA two roles same person: mentor in líderes', sec('lideres').r === 1 && secN('lideres').personas[0].rol === 'Mentor/a');
 check('EFA docentes r=3 (Paula, Ricardo, Sin Nivel)', sec('docentes').r === 3);
-const dn = sec('docentes').niveles.map(g=>`${g.nivel}${g.registrado?'':'*'}:${g.r}`).join('|');
+const dn = secN('docentes').niveles.map(g=>`${g.nivel}${g.registrado?'':'*'}:${g.r}`).join('|');
 check('ASE docentes grouped: implemented ∪ declared, null group last', dn === '1° básico:0|2° básico:0|3° básico:0|4° básico:0|5° básico:1|6° básico:1|7° básico:0|8° básico:0|I° medio*:1|null*:1');
 check('EFA total = responses after dedup, 2 roles = 2 (5)', ase.efa.total === 5 && ase.efa.total === ase.efa.secciones.reduce((a, s) => a + s.r, 0));
-check('ASE docentes grades carry SF CxN as cursos (2; null outside/no grade)', sec('docentes').niveles.every(g => g.registrado ? g.cursos === 2 : g.cursos === null));
+check('ASE docentes grades carry SF CxN as cursos (2; null outside/no grade)', secN('docentes').niveles.every(g => g.registrado ? g.cursos === 2 : g.cursos === null));
 check('REL docentes carry declared grades', JSON.stringify(conNombres('11111', 'rel').secciones[2].personas.map(x => x.niveles)) === JSON.stringify([['6° básico']]) && secN('direccion').personas.every(x => !('niveles' in x)));
 check('declared grades: regular "NT1, 5° básico" and EDI "NT1: A, B | 1° básico: A, B" (classes ignored, no repeats)',
   JSON.stringify(ctx.nivelesDeTexto_('NT1, 5° básico')) === '[0,6]' && JSON.stringify(ctx.nivelesDeTexto_('NT1: A, B | NT2: A, B | 1° básico: A, B | 2° básico: A')) === '[0,1,2,3]'

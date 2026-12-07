@@ -88,9 +88,19 @@ function login_(e) {
 
   if (body.evento !== undefined) return registrarEvento_(rbd, body, interno); // usage event: no panel built
 
-  const res = panel_(rbd, cargarDatos_(), reloj_());
+  const res = quitarNombresEfa_(panel_(rbd, cargarDatos_(), reloj_()));
   if (interno) res.interno = true; // the portal shows "Vista interna"
   if (body.refresco !== true) registrarMetrica_(res, interno); // auto/manual refreshes are not new logins
+  return res;
+}
+
+// EFA without names (Mau 04-12 / 07-12-2026): programs flagged sinNombres (all but treated ASE EDI) reach the portal
+// with one count per section, like REL: no people, no grades. Only here, at the reply: panel_() stays complete for
+// the team trackers, which read the grades.
+function quitarNombresEfa_(res) {
+  (res.programas || []).forEach(p => {
+    if (p.efa && p.efa.sinNombres) (p.efa.secciones || []).forEach(s => { delete s.personas; delete s.niveles; });
+  });
   return res;
 }
 
@@ -606,8 +616,6 @@ function bloqueEfa_(p, resps, conNombres) {
     else if (id === 'docentes') s.personas = ordenadas(id).map(x => Object.assign(persona(x),
       { niveles: x.niveles.slice().sort((a, b) => a - b).map(i => NIVELES[i]) }));
     else s.personas = ordenadas(id).map(persona);
-    if (!conNombres) delete s.personas;
-    if (!conNombres && s.niveles) s.niveles.forEach(n => delete n.personas);
     return s;
   });
   // Each role is its own response (a docente who is also mentor answered twice). A response listed in two sections
