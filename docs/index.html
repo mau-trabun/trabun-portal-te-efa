@@ -207,6 +207,8 @@
     .acordeon.docentes{margin-top:4px}
     .fila-docentes{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;width:100%;text-align:left;min-height:44px;transition:background 120ms}
     .fila-docentes:hover{background:#fafafa}
+    .fila-docentes.fija:hover{background:none}
+    .sin-nombres-nota{font-size:13px;margin:0 0 12px}
     .fila-docentes .nivel-nombre{font-size:13.5px}
     .fila-docentes-der{display:flex;align-items:center;gap:10px;flex:none}
     .docentes-lista{padding:0 14px 10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));column-gap:24px}
@@ -3626,9 +3628,12 @@ window.qrcode=qrcode;
     }
 
     function contenidoEfa(prog) {
+      const sinNombres = !!prog.efa.sinNombres;
       const cols = (prog.efa.secciones || []).map(s => {
         let cuerpo;
-        if (s.niveles) cuerpo = acordeonDocentes(prog, s); // ASE: by grade
+        // Counts only, no names (Mau 04-12-2026: every program except treated ASE EDI): ASE grades stay as fixed rows
+        if (sinNombres) cuerpo = s.niveles ? filasDocentesSinNombres(s) : "";
+        else if (s.niveles) cuerpo = acordeonDocentes(prog, s); // ASE: by grade
         else cuerpo = (s.personas || []).map(filaPersona).join(""); // REL docentes: flat list (intentional). Empty: the pill says it
         // No role (EFA-EDI without consent): never say why, only that the answer counts (Mau 17-11-2026)
         if (s.id === "sinrol") cuerpo = `<p class="efa-nota sinrol-nota">Ya respondieron la encuesta y sus respuestas quedaron registradas. No es necesario que vuelvan a responderla.</p>` + cuerpo;
@@ -3637,7 +3642,8 @@ window.qrcode=qrcode;
           ${cuerpo}
         </div>`;
       }).join("");
-      const respondieron = `<div class="secciones">${cols}</div>`;
+      const respondieron = (sinNombres ? `<p class="efa-nota sin-nombres-nota">Para resguardar la confidencialidad de las respuestas, mostramos solo cuántas respuestas hay en cada grupo, sin nombres.</p>` : "")
+        + `<div class="secciones">${cols}</div>`;
       const fase = (ventanaDe(prog, "efa") || {}).fase;
       const pend = prog.efa.pendientes;
       if (!pend || (fase !== "open" && fase !== "extra")) return respondieron;
@@ -3672,6 +3678,18 @@ window.qrcode=qrcode;
       const texto = n.cursos === 1 ? "hay 1 curso con el programa"
         : `hay ${fmtNum(n.cursos)} cursos con el programa`;
       return `<div class="nota-cursos">En este nivel, ${texto}.</div>`;
+    }
+
+    // ASE docentes without names: one fixed row per grade with its count (nothing to open)
+    function filasDocentesSinNombres(s) {
+      if (!s.niveles.length) return "";
+      return `<div class="acordeon docentes">${s.niveles.map(n => {
+        const marca = n.nivel && !n.registrado ? "Fuera de lo registrado" : "";
+        return `<div class="nivel"><div class="fila-docentes fija">
+          <div style="min-width:0"><div class="nivel-nombre">${n.nivel ? esc(n.nivel) : "Sin nivel declarado"}</div>${marca ? `<div class="nivel-marca">${marca}</div>` : ""}</div>
+          <div class="fila-docentes-der"><span class="nivel-cifra">${plural(n.r, "respuesta", "respuestas")}</span></div>
+        </div></div>`;
+      }).join("")}</div>`;
     }
 
     // ASE docentes: implemented ∪ declared grades, all collapsed at start. A docente with several grades
@@ -3783,7 +3801,7 @@ window.qrcode=qrcode;
         u.abiertos.has(fila.dataset.nivel) ? u.abiertos.delete(fila.dataset.nivel) : u.abiertos.add(fila.dataset.nivel);
         return redibujarTest(fila.dataset.programa);
       }
-      const filaEfa = ev.target.closest(".fila-docentes");
+      const filaEfa = ev.target.closest("button.fila-docentes");
       if (filaEfa) {
         const clave = filaEfa.dataset.programa, prog = progPorClave(clave), cont = $(`efa-${clave}`);
         const u = estado.ui[clave], nivel = filaEfa.dataset.nivelEfa;

@@ -434,7 +434,9 @@ function panelPrograma_(rbd, p, d, studentId, encuestas, efaEdi) {
   if (ventanaEfa !== encuestas.efa) efa.ventana = ventanaEfa; // EFA-EDI: this program's own phase and dates
   if (d.efa) {
     const resps = control ? [] : d.efa.filter(x => x.rbd === rbd && x.programa === p.programa);
-    Object.assign(efa, bloqueEfa_(p, resps));
+    // Names only for treated ASE EDI (Mau 04-12-2026: EFA result reports go to schools, so who answered must not be
+    // obvious): every other program gets counts per section and grade, never names; the names never leave the server.
+    Object.assign(efa, bloqueEfa_(p, resps, !control && p.edi && p.programa === 'ase'));
     // EDI «Faltan por responder» (Mau 17-11-2026): treated EDI programs, only while the EFA is open or in its extra week
     if (!control && p.edi && p.programa === 'ase' && (ventanaEfa.fase === 'open' || ventanaEfa.fase === 'extra')) {
       const pend = pendientesEdi_(rbd, p, d, resps);
@@ -587,7 +589,7 @@ function cursos_(p, i, resps, studentId, propias) {
   });
 }
 
-function bloqueEfa_(p, resps) {
+function bloqueEfa_(p, resps, conNombres) {
   const vigentes = dedupEfa_(resps);
   // A person can sit in two sections ("Cumplo todos los roles": Líderes and Docentes): listed in both, counted once
   const porSeccion = {};
@@ -604,12 +606,14 @@ function bloqueEfa_(p, resps) {
     else if (id === 'docentes') s.personas = ordenadas(id).map(x => Object.assign(persona(x),
       { niveles: x.niveles.slice().sort((a, b) => a - b).map(i => NIVELES[i]) }));
     else s.personas = ordenadas(id).map(persona);
+    if (!conNombres) delete s.personas;
+    if (!conNombres && s.niveles) s.niveles.forEach(n => delete n.personas);
     return s;
   });
   // Each role is its own response (a docente who is also mentor answered twice). A response listed in two sections
   // ("Cumplo todos los roles") or a docente with several grades (listed under each grade) still counts once,
   // so Σ sections can exceed the total.
-  return { total: vigentes.length, secciones };
+  return conNombres ? { total: vigentes.length, secciones } : { total: vigentes.length, sinNombres: true, secciones };
 }
 
 // Key = email + role: any combination of roles is legitimate, a person appears once per role.

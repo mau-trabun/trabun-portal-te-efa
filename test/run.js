@@ -180,14 +180,20 @@ check('IV° medio outside: no est', lv('IV° medio').est === null && lv('IV° me
 check('REL: 5°–II° registered, III° medio outside', rel.test.niveles.map(n=>n.nivel+(n.registrado?'':'*')+':'+n.r).join('|') === '5° básico:1|6° básico:1|7° básico:0|8° básico:0|I° medio:0|II° medio:0|III° medio*:1');
 check('EFA link by modelo, case-insensitive', ase.efa.links.map(l=>l.form).join() === 'ASE Semi-intensivo' && rel.efa.links.length === 1);
 const sec = id => ase.efa.secciones.find(s=>s.id===id);
-check('EFA dedup: director newest wins', sec('direccion').r === 1 && sec('direccion').personas[0].nombre === 'María José Fuentes Soto');
-check('EFA two roles same person: mentor in líderes', sec('lideres').r === 1 && sec('lideres').personas[0].rol === 'Mentor/a');
+// Names only for treated ASE EDI (Mau 04-12-2026): the same block with names, as an EDI program would get it
+const dEfa = ctx.cargarDatos_(), conNombres = (rbd, prog) => ctx.bloqueEfa_(dEfa.sf[rbd].programas[prog], dEfa.efa.filter(x => x.rbd === rbd && x.programa === prog), true);
+const secN = id => conNombres('11111', 'ase').secciones.find(s=>s.id===id);
+check('non-EDI EFA: counts per section and grade, no names anywhere (sinNombres flag)', ase.efa.sinNombres === true && rel.efa.sinNombres === true
+  && ase.efa.secciones.every(s => !('personas' in s)) && sec('docentes').niveles.every(g => !('personas' in g)) && rel.efa.secciones.every(s => !('personas' in s))
+  && !JSON.stringify(r).includes('Fuentes') && !JSON.stringify(r).includes('Francisca'));
+check('EFA dedup: director newest wins', sec('direccion').r === 1 && secN('direccion').personas[0].nombre === 'María José Fuentes Soto');
+check('EFA two roles same person: mentor in líderes', sec('lideres').r === 1 && secN('lideres').personas[0].rol === 'Mentor/a');
 check('EFA docentes r=3 (Paula, Ricardo, Sin Nivel)', sec('docentes').r === 3);
 const dn = sec('docentes').niveles.map(g=>`${g.nivel}${g.registrado?'':'*'}:${g.r}`).join('|');
 check('ASE docentes grouped: implemented ∪ declared, null group last', dn === '1° básico:0|2° básico:0|3° básico:0|4° básico:0|5° básico:1|6° básico:1|7° básico:0|8° básico:0|I° medio*:1|null*:1');
 check('EFA total = responses after dedup, 2 roles = 2 (5)', ase.efa.total === 5 && ase.efa.total === ase.efa.secciones.reduce((a, s) => a + s.r, 0));
 check('ASE docentes grades carry SF CxN as cursos (2; null outside/no grade)', sec('docentes').niveles.every(g => g.registrado ? g.cursos === 2 : g.cursos === null));
-check('REL docentes carry declared grades', JSON.stringify(rel.efa.secciones[2].personas.map(x => x.niveles)) === JSON.stringify([['6° básico']]) && sec('direccion').personas.every(x => !('niveles' in x)));
+check('REL docentes carry declared grades', JSON.stringify(conNombres('11111', 'rel').secciones[2].personas.map(x => x.niveles)) === JSON.stringify([['6° básico']]) && secN('direccion').personas.every(x => !('niveles' in x)));
 check('declared grades: regular "NT1, 5° básico" and EDI "NT1: A, B | 1° básico: A, B" (classes ignored, no repeats)',
   JSON.stringify(ctx.nivelesDeTexto_('NT1, 5° básico')) === '[0,6]' && JSON.stringify(ctx.nivelesDeTexto_('NT1: A, B | NT2: A, B | 1° básico: A, B | 2° básico: A')) === '[0,1,2,3]'
   && ctx.nivelesDeTexto_('-').length === 0 && ctx.nivelesDeTexto_('').length === 0 && JSON.stringify(ctx.nivelesDeTexto_('I° medio: A | I° medio: B')) === '[10]');
@@ -195,7 +201,7 @@ check('declared grades: EDI matrix rows answered "-" are not declared',
   JSON.stringify(ctx.nivelesDeTexto_('NT1: A | NT2: - | 1° básico: - | 2° básico: - | 3° básico: - | 4° básico: - | 5° básico: - | 6° básico: - | 7° básico: - | 8° básico: - | I° medio: - | II° medio: - | III° medio: - | IV° medio: -')) === '[0]'
   && JSON.stringify(ctx.nivelesDeTexto_('NT1: - | NT2: A | 3° básico: A, C')) === '[1,4]'
   && ctx.nivelesDeTexto_('NT1: - | NT2: -  | 1° básico:').length === 0);
-check('REL docentes flat list', Array.isArray(rel.efa.secciones[2].personas) && !rel.efa.secciones[2].niveles);
+check('REL docentes flat list', Array.isArray(conNombres('11111', 'rel').secciones[2].personas) && !rel.efa.secciones[2].niveles);
 check('2026 EFA role options → section + short label (REL, ASE, EDI wordings; leading "Soy" ignored; unknown → Líderes)', [
   ['Director/a del establecimiento', 'direccion', 'Director/a'],
   ['Encargado/a del Programa, es decir, estoy a cargo de la relación del establecimiento con la Fundación', 'lideres', 'Encargado/a'],
@@ -221,12 +227,12 @@ check('EFA order inside a section: by role (org chart), then by surname; docente
     mk('Elena', 'Muñoz', 'Mentor/a, es decir, acompaño', 5),
     mk('Felipe', 'Bravo', 'Docente que implementa el Programa de Religión de Trabün', 6),
     mk('Gloria', 'Castro', 'Cumplo ambos roles, es decir, soy Encargado/a y Mentor/a del Programa', 7),
-    mk('Hugo', 'Zamora', 'Docente que implementa el Programa de Religión de Trabün', 8)]);
+    mk('Hugo', 'Zamora', 'Docente que implementa el Programa de Religión de Trabün', 8)], true);
   const nombres = id => b.secciones.find(x => x.id === id).personas.map(x => x.nombre.split(' ')[1]).join(',');
   return nombres('lideres') === 'Pérez,Muñoz,Soto,Castro,Álvarez,Zúñiga' && nombres('docentes') === 'Bravo,Zamora,Álvarez';
 })());
 sheets['Respuestas EFA'].push(['REL Consolidado','2026-11-03T16:00:00','Tomás','Vega','tv@ejemplo.cl',AROMOS,'Cumplo todos los roles: Encargado/a, Mentor/a y Docente','-']);  // the survey asks them no grades
-const relTodos = ctx.panel_('11111', ctx.cargarDatos_(), ctx.reloj_()).programas.find(p => p.programa === 'rel').efa;
+const relTodos = (d => ctx.bloqueEfa_(d.sf['11111'].programas.rel, d.efa.filter(x => x.rbd === '11111' && x.programa === 'rel'), true))(ctx.cargarDatos_());
 check('"Cumplo todos los roles": listed in Líderes and in Docentes (no grades: not asked), counted once in the total',
   relTodos.total === 2 && relTodos.secciones[1].personas.map(x => x.nombre).join() === 'Tomás Vega' && relTodos.secciones[2].personas.map(x => x.nombre).join() === 'Francisca Mella,Tomás Vega'
   && relTodos.secciones[2].personas[1].niveles.length === 0 && relTodos.secciones[1].r + relTodos.secciones[2].r === 3);
@@ -350,7 +356,8 @@ delete cacheStore['intentos_11111_interno'];
       { nivel: '5° básico', personas: [{ nombre: 'Luis Herrera', letras: ['A'] }] },
       { nivel: '6° básico', personas: [{ nombre: 'Luis Herrera', letras: ['B'] }] },
       { nivel: '7° básico', personas: [{ nombre: 'Carla Núñez', letras: ['C'] }] }]));
-  check('EDI pendientes: who answered is unchanged (5 responses listed)', e.total === 5);
+  check('EDI pendientes: who answered is unchanged (5 responses listed, with names: treated ASE EDI keeps them)', e.total === 5 && !('sinNombres' in e)
+    && e.secciones.find(s => s.id === 'direccion').personas.map(x => x.nombre).join() === 'Ana Pérez Soto');
   check('no role ("-") → own section «sinrol» before Docentes, no label; Líderes no longer holds it; Σ sections = total', (() => {
     const ids = e.secciones.map(s => s.id), sr = e.secciones[2], li = e.secciones[1];
     return ids.join() === 'direccion,lideres,sinrol,docentes' && sr.r === 1
