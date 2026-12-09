@@ -194,6 +194,9 @@
             allow: "encrypted-media; picture-in-picture; fullscreen",
             allowfullscreen: "",
             loading: "lazy",
+            // YouTube refuses embeds without a Referer (Error 153). The page itself is no-referrer so the school's
+            // code never leaks; this sends only the origin (portal.fundaciontrabun.cl), never the ?code.
+            referrerpolicy: "strict-origin-when-cross-origin",
           })));
         }
       });
